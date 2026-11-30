@@ -47,6 +47,13 @@
         <tr v-if="!rows.length"><td :colspan="meta.fields.length + (linkedStatusCol ? 3 : 2)" class="empty-state">暂无{{ meta.name }}数据，可先登记{{ meta.entity }}</td></tr>
       </tbody>
     </table></div>
+    <CoursePaymentPanel
+      v-if="meta.key === 'funding' || meta.key === 'training'"
+      :key="meta.key"
+      :module-key="meta.key"
+      :course-rows="courseRows"
+      @changed="reload"
+    />
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
@@ -74,6 +81,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { createEntry, downloadEntries, listEntries, moduleMeta, runAction as applyAction } from '@/api/backend-service'
+import CoursePaymentPanel from '@/views/CoursePaymentPanel.vue'
 import type { EntryRow } from '@/data/types'
 const CROSS_REF_MAP: Record<string, { field: string; idField: string; targetModule: string }[]> = {
   workshop:[],lineage:[{field:'师承关系',idField:'workshop_id',targetModule:'workshop'}],technique:[],
@@ -97,6 +105,7 @@ const CROSS_MODULE_LINKS: Record<string, { key: string; label: string }[]> = {
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
+const courseRows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
 const filters = ref<Record<string, string>>({})
@@ -147,7 +156,12 @@ async function reload() {
   for (const ref of crossRefs.value) { if (!seen.has(ref.targetModule)) { seen.add(ref.targetModule); linkedStatusCache.value[ref.targetModule] = await fetchLinkedStatuses(ref.targetModule) } }
   for (const ref of crossRefs.value) { if (!crossRefCache.value[ref.field]) { crossRefCache.value[ref.field] = await fetchCrossRefOptions(ref.targetModule) } }
 }
-onMounted(reload)
+onMounted(async () => {
+  await reload()
+  if (props.moduleKey === 'training') {
+    try { courseRows.value = (await listEntries('training', {})).items } catch { courseRows.value = [] }
+  }
+})
 </script>
 <style scoped>
 .cross-nav{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--color-border,#e0e0e0);margin-bottom:12px;flex-wrap:wrap}

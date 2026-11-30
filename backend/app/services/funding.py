@@ -24,11 +24,20 @@ class FundingService(BaseModuleService):
             if result[0] is None:
                 return result
             entry = result[0]
-            # 核销经费时标记为已验证
             if action == "核销经费":
+                # 款项已让渡/退回的申请不得再恢复为可用核销。
+                if entry.get("款项已让渡"):
+                    return None, (
+                        f"经费 {entry.get('登记编号', entry_id)} 的款项已让渡或退回，"
+                        "不能恢复为可用核销，请由财务人工办理")
                 entry["is_verified"] = True
         # 撤回经费时联动撤回关联培训
         if action == "撤回记录":
+            with store.edit(self.MODULE):
+                current = store.find(self.MODULE, entry_id)
+                if current is not None:
+                    # 撤回即失去可用核销资格；已让渡/退回的款项不会因此恢复。
+                    current["is_verified"] = False
             with store.edit("training"):
                 trainings = store.cross_ref("training", "funding_id", entry_id)
                 for tr in trainings:

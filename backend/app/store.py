@@ -7,7 +7,11 @@ import os
 from pathlib import Path
 import sqlite3
 
-from app.seed import SEED_ROWS
+from app.seed import SEED_INTERNAL, SEED_ROWS
+
+LEDGER_MODULE = "course_payment_ledger"
+REQUISITION_MODULE = "course_material_requisition"
+IMPORT_MODULE = "course_payment_imports"
 
 
 class Store:
@@ -23,7 +27,7 @@ class Store:
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
                 [
                     (name, json.dumps(rows, ensure_ascii=False))
-                    for name, rows in SEED_ROWS.items()
+                    for name, rows in {**SEED_ROWS, **SEED_INTERNAL}.items()
                 ],
             )
 
@@ -32,16 +36,26 @@ class Store:
 
     @contextmanager
     def edit(self, module):
+        """单模块写事务：校验期间持有该模块的快照。"""
+        with self.edit_many(module) as records:
+            yield records
+
+    @contextmanager
+    def edit_many(self, *modules):
+        """多模块写事务：课材回执与请领单需要在同一事务内一起流转。"""
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            records = {module: self.read(db, module) for module in modules}
+            token = self.active.set((db, records))
             try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
+                yield records[modules[0]] if len(modules) == 1 else records
+                for module, rows in records.items():
+                    # 内部台账在首次写入前可能没有行，使用 upsert 落盘。
+                    db.execute(
+                        "INSERT INTO modules(name, records) VALUES(?, ?) "
+                        "ON CONFLICT(name) DO UPDATE SET records=excluded.records",
+                        (module, json.dumps(rows, ensure_ascii=False)),
+                    )
             finally:
                 self.active.reset(token)
 
@@ -58,8 +72,8 @@ class Store:
     def rows(self, module):
         active = self.active.get()
         if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+            db, records = active
+            return records[module] if module in records else self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 
@@ -81,11 +95,15 @@ class Store:
         return any(row.get(field) == value for row in self.rows(module))
 
     def overview(self):
+        public = set(self.module_names())
         with closing(self.connect()) as db:
             modules = []
             for key, encoded in db.execute(
                 "SELECT name, records FROM modules ORDER BY name"
             ):
+                if key not in public:
+                    # 附属台账（实付回执/请领单）随业务模块统计，不单独成模块。
+                    continue
                 rows = json.loads(encoded)
                 modules.append(
                     dict(
